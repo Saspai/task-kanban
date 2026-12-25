@@ -1,0 +1,32 @@
+name: Windows
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m unittest
+      - run: pip install pyinstaller==6.16.0
+      - run: pyinstaller --onefile --name TaskKanban --add-data "static;static" server.py
+      - run: python .github/smoke.py dist/TaskKanban.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TaskKanban
+          path: dist/TaskKanban.exe
+      - if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/TaskKanban.exe --title "任务看板 $GITHUB_REF_NAME" --notes-file .github/release.md --verify-tag

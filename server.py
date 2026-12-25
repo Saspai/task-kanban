@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """任务看板本地服务。只用 Python 标准库；数据存于 data/tasks.db。"""
+import http.client
 import json
 import os
 import re
@@ -7,14 +8,25 @@ import sqlite3
 import sys
 import threading
 import time
+import webbrowser
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import recur
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
-DATA = os.environ.get("TASKS_DATA") or os.path.join(ROOT, "data")
+PACKED = getattr(sys, "frozen", False)  # 打包成 exe 运行
+ROOT = sys._MEIPASS if PACKED else os.path.dirname(os.path.abspath(__file__))
+
+
+def data_dir():
+    """exe 可能被移动或替换，数据放在用户目录；源码运行时放在项目下。"""
+    if PACKED:
+        return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "TaskKanban", "data")
+    return os.path.join(ROOT, "data")
+
+
+DATA = os.environ.get("TASKS_DATA") or data_dir()
 DB = os.path.join(DATA, "tasks.db")
 PORT = int(os.environ.get("PORT") or 8765)
 LOCK = threading.RLock()
@@ -528,6 +540,26 @@ class Handler(BaseHTTPRequestHandler):
                       [("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")])
 
 
+class Server(ThreadingHTTPServer):
+    # Windows 上地址复用会让两个程序同时占用一个端口，必须关闭才能发现重复启动
+    allow_reuse_address = os.name != "nt"
+
+
+def already_running():
+    """端口上运行的是不是本看板。"""
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=3)
+        c.request("GET", "/api/state")
+        return "has_demo" in json.loads(c.getresponse().read())
+    except (OSError, http.client.HTTPException, ValueError, TypeError):
+        return False
+
+
+def show(url):
+    if PACKED and not os.environ.get("NO_BROWSER"):
+        webbrowser.open(url)
+
+
 def init():
     os.makedirs(DATA, exist_ok=True)
     c = connect()
@@ -538,15 +570,37 @@ def init():
     c.close()
 
 
-if __name__ == "__main__":
-    init()
+def main():
+    for s in (sys.stdout, sys.stderr):
+        if s:
+            s.reconfigure(errors="replace")  # 非中文系统的窗口可能显示不了中文，不能因此退出
+    url = "http://localhost:%d" % PORT
     try:
-        srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+        srv = Server(("127.0.0.1", PORT), Handler)
     except OSError:
+        if PACKED and already_running():
+            print("看板已在运行，正在打开 " + url)
+            return show(url)
         sys.exit("端口 %d 已被占用：看板可能已在运行，请直接打开 http://localhost:%d" % (PORT, PORT))
+    init()
     threading.Thread(target=tick, daemon=True).start()
-    print("任务看板已启动：http://localhost:%d\n关闭此窗口即停止服务。" % PORT, flush=True)
+    print("任务看板已启动：%s\n数据位置：%s\n关闭此窗口即停止服务。" % (url, DATA), flush=True)
+    show(url)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Exception, SystemExit) as e:
+        if not PACKED:
+            raise
+        print(e, file=sys.stderr)  # 双击运行时窗口会立即关闭，停下来让用户看到原因
+        try:
+            input("按回车键关闭")
+        except EOFError:
+            pass
+        sys.exit(1)

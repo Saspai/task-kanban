@@ -21,6 +21,14 @@
 - **列表和日历**：列表可排序、导出；日历可预览尚未生成的固定工作。
 - 支持深色模式和窄屏。
 
+## Windows 直接运行
+
+不需要安装 Python。到 [Releases](https://github.com/Saspai/task-kanban/releases/latest) 下载 `TaskKanban.exe`，双击即可，浏览器会自动打开看板。关闭弹出的黑色窗口即停止服务。
+
+- 程序没有数字签名，首次运行 Windows 可能提示“已保护你的电脑”，点“更多信息”→“仍要运行”。
+- 数据保存在 `%LOCALAPPDATA%\TaskKanban\data`，移动或替换 exe 不影响数据。
+- 更新时关闭旧程序，用新的 exe 替换即可。
+
 ## 快速开始
 
 需要 Python 3.9 或以上、Git。
@@ -33,7 +41,7 @@ python3 server.py
 
 浏览器打开 http://localhost:8765 。按 `Ctrl+C` 停止。
 
-macOS 也可以双击 `启动看板.command`，会自动打开浏览器。Windows 请用 `py server.py` 启动（尚未在 Windows 上实测）。
+macOS 也可以双击 `启动看板.command`，会自动打开浏览器。Windows 也可以用 `py server.py` 启动。
 
 首次启动会写入虚构的示例数据，点页面上方“清空示例数据”即可删除，然后到“设置”中录入自己的科室和人员。
 
@@ -53,7 +61,7 @@ macOS 也可以双击 `启动看板.command`，会自动打开浏览器。Window
 | 变量 | 默认值 | 用途 |
 |---|---|---|
 | `PORT` | `8765` | 服务端口 |
-| `TASKS_DATA` | 项目下的 `data/` | 数据目录 |
+| `TASKS_DATA` | 项目下的 `data/`（exe 版见上文） | 数据目录 |
 
 例如 `PORT=9000 python3 server.py`。
 
@@ -96,3 +104,4 @@ macOS 也可以双击 `启动看板.command`，会自动打开浏览器。Window
 | `static/stats.js` | 工作量统计 |
 | `static/report.js` | 周报月报 |
 | `test_app.py` | 自动测试 |
+| `.github/workflows/windows.yml` | 在 Windows 上测试、打包 exe；推送 `v*` 标签时发布 |
