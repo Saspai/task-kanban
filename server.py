@@ -518,6 +518,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def static(self, path):
         types = {"index.html": "text/html", "app.js": "text/javascript", "stats.js": "text/javascript",
+                 "report.js": "text/javascript",
                  "style.css": "text/css"}
         name = path.strip("/") or "index.html"
         if name not in types:

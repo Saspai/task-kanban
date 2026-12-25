@@ -1,6 +1,7 @@
 """运行：python3 -m unittest"""
 import json
 import os
+import re
 import tempfile
 import threading
 import unittest
@@ -114,6 +115,15 @@ class Api(unittest.TestCase):
         up = self.call("GET", "upcoming?from=%s&to=%s" % (t, t + timedelta(days=30)))[1]
         self.assertFalse({x["due_date"] for x in up if x["template_id"] == i} & set(due_dates))  # 已生成的不再预览
         self.call("DELETE", "templates/%d" % i)
+
+    def test_page_scripts_are_served(self):
+        base = "http://127.0.0.1:%d/" % self.srv.server_port
+        with urlopen(base) as r:
+            files = re.findall(r'(?:src|href)="([\w.]+)"', r.read().decode())
+        self.assertIn("report.js", files)
+        for f in files:
+            with urlopen(base + f) as r:
+                self.assertEqual(r.status, 200, f)
 
     def test_missing_refs_and_overflow(self):
         for b in ({"owner_id": 9999}, {"dept_id": 9999}, {"category_id": 9999}, {"assigner_id": 9999}, {"helpers": [9999]},

@@ -13,7 +13,7 @@ const PRIO = [[4, '紧急'], [3, '重要'], [2, '普通'], [1, '较低']];
 const REMIND = [[-1, '不提醒'], [0, '到时提醒'], [30, '提前 30 分钟'], [60, '提前 1 小时'], [1440, '提前 1 天'], [4320, '提前 3 天'], [10080, '提前 7 天']];
 const FREQ = [['daily', '每天'], ['workday', '每个工作日（周一至周五）'], ['weekly', '每周'], ['monthly', '每月'], ['quarterly', '每季度'], ['yearly', '每年']];
 const WEEK = ['一', '二', '三', '四', '五', '六', '日'];
-const VIEWS = [['board', '看板'], ['list', '列表'], ['calendar', '日历'], ['fixed', '固定工作'], ['remind', '提醒'], ['stats', '统计'], ['settings', '设置']];
+const VIEWS = [['board', '看板'], ['list', '列表'], ['calendar', '日历'], ['fixed', '固定工作'], ['remind', '提醒'], ['report', '周报月报'], ['stats', '统计'], ['settings', '设置']];
 const label = (list, v) => (list.find(x => x[0] === v) || [])[1] || '';
 
 let S = null, view = 'board', groupBy = 'status', showDone = false, moreDone = false, sort = ['due_date', 1], month = new Date(), plans = [], dragId = null, dirty = false;
@@ -38,7 +38,8 @@ function dropStale() {
   if (me && !find('people', Number(me))?.active) { if (F.owner === me) F.owner = ''; me = ''; localStorage.removeItem('me'); }
   for (const [k, t] of [['cat', 'categories'], ['dept', 'depts'], ['owner', 'people']]) if (F[k] && F[k] !== 'none' && !find(t, Number(F[k]))) F[k] = '';
 }
-async function load() { S = await api('GET', 'state'); dropStale(); if (view === 'calendar') await loadPlans(); }
+async function loadView() { if (view === 'calendar') await loadPlans(); if (view === 'report') await Report.load(); }
+async function load() { S = await api('GET', 'state'); dropStale(); await loadView(); }
 async function act(fn) { try { await fn(); await load(); render(); return true; } catch (e) { toast(e.message); return false; } }
 
 function toast(text, id) {
@@ -97,7 +98,7 @@ function render() {
 }
 function renderView() {
   const scroll = [...document.querySelectorAll('.cards')].map(e => e.scrollTop), box = $('#view'), top = box.scrollTop, left = box.scrollLeft;
-  box.innerHTML = { board, list, calendar, fixed, remind, stats: () => Stats.view(), settings }[view]();
+  box.innerHTML = { board, list, calendar, fixed, remind, report: () => Report.view(), stats: () => Stats.view(), settings }[view]();
   document.querySelectorAll('.cards').forEach((e, i) => { e.scrollTop = scroll[i] || 0; });
   box.scrollTop = top; box.scrollLeft = left;
 }
@@ -114,6 +115,7 @@ function header() {
   if (view === 'board') extra = `<label class="check">分组<select data-group>${opts([['status', '进展'], ['category_id', '分类'], ['dept_id', '责任科室'], ['owner_id', '责任人'], ['priority', '优先级']], groupBy)}</select></label>`;
   if ((view === 'board' && groupBy !== 'status') || view === 'list') extra += `<label class="check"><input type="checkbox" data-done ${showDone ? 'checked' : ''}>显示已完成</label>`;
   if (view === 'list') extra += '<button data-act="list-csv">导出 CSV</button>';
+  if (view === 'report') extra = Report.header();
   if (view === 'calendar') extra = `<button data-act="month" data-n="-1" aria-label="上个月">‹</button><b>${month.getFullYear()} 年 ${month.getMonth() + 1} 月</b><button data-act="month" data-n="1" aria-label="下个月">›</button><button data-act="month" data-n="0">今天</button>`;
   return `<div class="bar">${title}${extra}${add}</div>${view === 'stats' ? Stats.header() : ''}<div class="bar">${filters}</div>`;
 }
@@ -162,9 +164,12 @@ function list() {
 }
 function csv(file, data) {
   const cell = v => { v = String(v ?? ''); if (/^[=+\-@]/.test(v)) v = "'" + v; return `"${v.replace(/"/g, '""')}"`; };
+  download(file + '.csv', '\ufeff' + data.map(r => r.map(cell).join(',')).join('\r\n'), 'text/csv');
+}
+function download(file, text, type) {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob(['\ufeff' + data.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
-  a.download = file + '.csv'; a.click();
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = file; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
@@ -172,10 +177,13 @@ function csv(file, data) {
 function gridStart() { const f = new Date(month.getFullYear(), month.getMonth(), 1); return addDays(f, -((f.getDay() + 6) % 7)); }
 function gridDays() { const s = gridStart(), end = new Date(month.getFullYear(), month.getMonth() + 1, 0), out = []; for (let i = 0; i < 42 && (i % 7 || addDays(s, i) <= end); i++) out.push(addDays(s, i)); return out; }
 async function loadPlans() { const g = gridDays(); plans = await api('GET', `upcoming?from=${iso(g[0])}&to=${iso(g[g.length - 1])}`); }
-function calendar() {
-  const ts = filtered();
-  const ps = plans.map(p => ({ ...p, t: find('templates', p.template_id) })).filter(p => p.t && (!F.cat || String(p.t.category_id) === F.cat) && (!F.dept || String(p.t.dept_id) === F.dept)
+// 按当前筛选条件取尚未生成的固定工作
+function planRows(list) {
+  return list.map(p => ({ ...p, t: find('templates', p.template_id) })).filter(p => p.t && (!F.cat || String(p.t.category_id) === F.cat) && (!F.dept || String(p.t.dept_id) === F.dept)
     && (!F.owner || String(p.t.owner_id ?? 'none') === F.owner || p.t.helpers.includes(Number(F.owner))) && (!F.prio || String(p.t.priority) === F.prio) && p.t.title.toLowerCase().includes(F.q.trim().toLowerCase()));
+}
+function calendar() {
+  const ts = filtered(), ps = planRows(plans);
   return `<p class="hint" style="margin-bottom:8px">按截止日期显示。虚线为尚未生成的固定工作。</p><div class="cal">${WEEK.map(w => `<div class="dow">周${w}</div>`).join('')}${gridDays().map(d => {
     const k = iso(d);
     return `<div class="${d.getMonth() !== month.getMonth() ? 'out' : ''} ${k === today() ? 'today' : ''}"><span class="d">${d.getDate()}${k === today() ? ' 今天' : ''}</span>
@@ -308,7 +316,7 @@ function readForm(form) {
 /* ---------- 事件 ---------- */
 const formId = () => $('#dlg form').dataset.id;
 const ACT = {
-  go: async e => { view = e.v; if (view === 'calendar') await loadPlans(); render(); $('#view').scrollTop = 0; },
+  go: async e => { view = e.v; await loadView(); render(); $('#view').scrollTop = 0; },
   open: e => taskForm(find('tasks', +e.id)),
   'new-task': () => taskForm({}),
   'new-in': e => taskForm({ [groupBy]: groupBy === 'status' ? e.key : Number(e.key) || null, ...(groupBy === 'owner_id' && e.key ? { dept_id: find('people', +e.key).dept_id, status: 'todo' } : {}) }),
@@ -331,6 +339,9 @@ const ACT = {
   rename: e => { const n = prompt('新名称', name(e.t, +e.id)); if (n?.trim()) act(() => api('PATCH', `${e.t}/${e.id}`, { name: n })); },
   'del-ref': e => { if (confirm(`删除“${name(e.t, +e.id)}”？`)) act(() => api('DELETE', `${e.t}/${e.id}`)); },
   'toggle-person': e => act(() => api('PATCH', 'people/' + e.id, { active: find('people', +e.id).active ? 0 : 1 })),
+  'report-move': async e => { Report.offset = +e.n ? Report.offset + +e.n : 0; await Report.load(); render(); },
+  'report-copy': () => Report.copy(),
+  'report-save': () => Report.save(),
   'stats-csv': () => Stats.csv(),
   'list-csv': () => csv('任务清单_' + today(), [['任务', '说明', '分类', '进展', '进度', '优先级', '责任科室', '责任人', '协办人', '开始', '截止', '工时', '完成时间'],
     ...listRows().map(t => [t.title, t.descr, name('categories', t.category_id), label(STATUS, t.status), t.progress + '%', label(PRIO, t.priority), name('depts', t.dept_id), name('people', t.owner_id), t.helpers.map(h => name('people', h)).join('、'), t.start_date, t.due_date && `${t.due_date} ${t.due_time}`.trim(), t.hours, t.done_at?.slice(0, 16).replace('T', ' ')])]),
@@ -362,6 +373,7 @@ document.addEventListener('change', e => {
   if (d.filter) { F[d.filter] = t.value; render(); }
   else if ('group' in d) { groupBy = t.value; render(); }
   else if ('done' in d) { showDone = t.checked; renderView(); }
+  else if ('report' in d) { Report.type = t.value; Report.offset = 0; Report.load().then(render).catch(x => toast(x.message)); }
   else if (d.stat) { Stats.change(d.stat, t.value); render(); }
   else if (d.status) act(() => api('PATCH', 'tasks/' + d.status, { status: t.value }));
   else if (d.pdept) act(() => api('PATCH', 'people/' + d.pdept, { dept_id: t.value }));
