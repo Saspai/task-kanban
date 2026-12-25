@@ -173,6 +173,22 @@ def get(c, table, i):
     return row(r)
 
 
+def check_refs(c, d, old=None):
+    """新指定的人员、科室、分类必须存在。"""
+    old = old or {}
+    want = [(t, d[k]) for k, t in (("category_id", "categories"), ("dept_id", "depts"), ("owner_id", "people"),
+                                   ("assigner_id", "people")) if d.get(k) and d[k] != old.get(k)]
+    want += [("people", h) for h in d.get("helpers") or [] if h not in (old.get("helpers") or [])]
+    for table, i in want:
+        if not c.execute("SELECT 1 FROM %s WHERE id=?" % table, (i,)).fetchone():
+            raise Bad("所选人员、科室或分类不存在，可能已被删除")
+
+
+def schedule(r):
+    """决定落在哪些日子的规则部分；提前天数、周末调整和结束日期不影响原定日。"""
+    return [r.get(k) for k in ("freq", "weekdays", "day", "month", "start_date")]
+
+
 def normalize(d, old=None):
     """状态、责任人、进度、完成时间保持一致。"""
     cur = dict(old or {"status": "backlog", "owner_id": None, "progress": 0, "done_at": None})
@@ -347,6 +363,7 @@ def create(c, table, body, actor):
     d = check(table, body)
     if table in ("tasks", "templates") and "title" not in d or table not in ("tasks", "templates") and "name" not in d:
         raise Bad("名称不能为空")
+    check_refs(c, d)
     if table == "tasks":
         d = normalize(d)
         d["created_at"] = now()
@@ -369,6 +386,9 @@ def create(c, table, body, actor):
 def update(c, table, i, body, actor):
     old = get(c, table, i)
     d = check(table, body)
+    check_refs(c, d, old)
+    if old.get("demo") and any(k in d and d[k] != old[k] for k in ("name", "title")):
+        d["demo"] = 0  # 改过名的示例视为用户自己的数据，清空示例时保留
     if table == "tasks":
         merged = dict(old, **d)
         if merged["start_date"] and merged["due_date"] and merged["start_date"] > merged["due_date"]:
@@ -380,6 +400,9 @@ def update(c, table, i, body, actor):
     if table == "templates" and d.get("active") == 1 and not old["active"]:
         # 停用期间错过的不补
         d["last_occ"] = max(old["last_occ"] or "", (date.today() - timedelta(days=1)).isoformat())
+    if table == "templates" and "rule" in d and schedule(d["rule"]) != schedule(old["rule"]):
+        # 周期变了就从今天起重新排，否则旧周期已生成到的日期之前会漏掉
+        d["last_occ"] = (date.today() - timedelta(days=1)).isoformat()
     if d:
         e = enc(d)
         c.execute("UPDATE %s SET %s WHERE id=?" % (table, ",".join(k + "=?" for k in e)), [*e.values(), i])
@@ -451,7 +474,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(400, {"error": str(e)})
         except sqlite3.IntegrityError:
             self.send(400, {"error": "名称已存在"})
-        except (ValueError, KeyError):
+        except (ValueError, KeyError, OverflowError):
             self.send(400, {"error": "请求格式不正确"})
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -467,9 +490,10 @@ class Handler(BaseHTTPRequestHandler):
             a, b = date.fromisoformat(q["from"][0]), date.fromisoformat(q["to"][0])
             if (b - a).days > 400:
                 raise Bad("时间范围过长")
+            made = {(r["template_id"], r["occ"]) for r in c.execute("SELECT template_id, occ FROM tasks WHERE occ IS NOT NULL")}
             return [dict(template_id=t["id"], due_date=due.isoformat())
                     for t in rows(c, "SELECT * FROM templates WHERE active=1")
-                    for occ, due in recur.occurrences(t["rule"], a, b) if occ.isoformat() > (t["last_occ"] or "")]
+                    for occ, due in recur.occurrences(t["rule"], a, b) if occ.isoformat() > (t["last_occ"] or "") and (t["id"], occ.isoformat()) not in made]
         if m == "POST" and p == ["clear-demo"]:
             clear_demo(c)
             return {"ok": True}

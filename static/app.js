@@ -33,7 +33,12 @@ async function api(method, path, body) {
   if (!r.ok) throw new Error(j.error || '操作失败');
   return j;
 }
-async function load() { S = await api('GET', 'state'); if (view === 'calendar') await loadPlans(); }
+// 已删除或停用的人员、科室、分类不能继续留在“我是”和筛选条件里
+function dropStale() {
+  if (me && !find('people', Number(me))?.active) { if (F.owner === me) F.owner = ''; me = ''; localStorage.removeItem('me'); }
+  for (const [k, t] of [['cat', 'categories'], ['dept', 'depts'], ['owner', 'people']]) if (F[k] && F[k] !== 'none' && !find(t, Number(F[k]))) F[k] = '';
+}
+async function load() { S = await api('GET', 'state'); dropStale(); if (view === 'calendar') await loadPlans(); }
 async function act(fn) { try { await fn(); await load(); render(); return true; } catch (e) { toast(e.message); return false; } }
 
 function toast(text, id) {
@@ -103,7 +108,7 @@ function header() {
   if (view === 'remind') return `<div class="bar">${title}${'Notification' in window && Notification.permission === 'default' ? '<button data-act="notify">开启桌面通知</button>' : ''}${add}</div>`;
   const sel = (k, l, list) => `<select data-filter="${k}" aria-label="${l}"><option value="">${l}</option>${opts(list, F[k])}</select>`;
   const filters = `<input id="q" type="search" placeholder="搜索任务" aria-label="搜索任务" value="${esc(F.q)}">
-    ${sel('cat', '全部分类', refs('categories'))}${sel('dept', '全部科室', refs('depts'))}${sel('owner', '全部人员', [...(view === 'stats' ? [] : [['none', '未分配']]), ...refs('people', Number(F.owner))])}${sel('prio', '全部优先级', PRIO)}
+    ${sel('cat', '全部分类', refs('categories'))}${sel('dept', '全部科室', refs('depts'))}${sel('owner', '全部人员', [['none', '未分配'], ...refs('people', Number(F.owner))])}${sel('prio', '全部优先级', PRIO)}
     ${me ? `<button data-act="mine">${F.owner === me ? '查看全部' : '只看我的'}</button>` : ''}`;
   let extra = '';
   if (view === 'board') extra = `<label class="check">分组<select data-group>${opts([['status', '进展'], ['category_id', '分类'], ['dept_id', '责任科室'], ['owner_id', '责任人'], ['priority', '优先级']], groupBy)}</select></label>`;
@@ -124,9 +129,10 @@ function card(t) {
     <span class="row"><span>${esc(name('depts', t.dept_id) || '未指定科室')}</span><span>${ck.length ? `清单 ${ck.filter(x => x.done).length}/${ck.length} · ` : ''}${t.hours} 小时</span></span></button>`;
 }
 function board() {
-  const src = { status: STATUS, priority: PRIO, category_id: [...refs('categories'), ['', '未分类']], dept_id: [...refs('depts'), ['', '未指定科室']], owner_id: [['', '未分配'], ...refs('people')] }[groupBy];
   let ts = filtered();
   if (groupBy !== 'status' && !showDone) ts = ts.filter(t => t.status !== 'done');
+  const owners = S.people.filter(p => p.active || ts.some(t => t.owner_id === p.id)).map(p => [p.id, p.name + (p.active ? '' : '（已停用）')]);
+  const src = { status: STATUS, priority: PRIO, category_id: [...refs('categories'), ['', '未分类']], dept_id: [...refs('depts'), ['', '未指定科室']], owner_id: [['', '未分配'], ...owners] }[groupBy];
   return `<div class="board">${src.map(([k, l]) => {
     let list = ts.filter(t => String(t[groupBy] ?? '') === String(k)).sort(byUrgency), more = '';
     const n = list.length;
@@ -236,7 +242,7 @@ function settings() {
 
 /* ---------- 弹窗 ---------- */
 function openDlg(html) { const d = $('#dlg'); d.innerHTML = html; dirty = false; if (!d.open) d.showModal(); d.scrollTop = 0; }
-function closeDlg(force) { if (!force && dirty && !confirm('修改尚未保存，确定关闭吗？')) return; $('#dlg').close(); }
+function closeDlg(force) { if (!force && (dirty || $('#note')?.value.trim()) && !confirm('修改尚未保存，确定关闭吗？')) return; $('#dlg').close(); }
 const sel = (n, l, list, v, none) => `<label>${l}<select name="${n}">${none ? `<option value="">${none}</option>` : ''}${opts(list, v)}</select></label>`;
 const inp = (n, l, type, v, more = '') => `<label>${l}<input name="${n}" type="${type}" value="${esc(v)}" ${more}></label>`;
 const common = t => `<label class="field wide">标题<input name="title" required maxlength="200" value="${esc(t.title)}"></label>
@@ -348,7 +354,7 @@ document.addEventListener('submit', async e => {
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'q') { F.q = t.value; renderView(); }
-  if (t.closest('dialog')) dirty = true;
+  if (t.closest('dialog') && t.id !== 'note') dirty = true;
   if (t.name === 'progress') t.parentElement.querySelector('output').textContent = t.value + '%';
 });
 document.addEventListener('change', e => {
@@ -364,6 +370,8 @@ document.addEventListener('change', e => {
   else if (t.name === 'owner_id' && t.value) { const p = find('people', +t.value); if (p.dept_id) t.form.elements.dept_id.value = p.dept_id; const s = t.form.elements.status; if (s?.value === 'backlog') s.value = 'todo'; }
 });
 document.addEventListener('keydown', e => { if (e.target.id === 'note' && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); ACT['add-note']().catch(x => toast(x.message)); } });
+// 浏览器会让连按的 Esc 跳过 cancel 直接关闭弹窗，所以在按键时就接管
+document.addEventListener('keydown', e => { if (e.key !== 'Escape' || e.isComposing || !$('#dlg').open) return; e.preventDefault(); if (!e.repeat) closeDlg(); });
 $('#dlg').addEventListener('cancel', e => { e.preventDefault(); closeDlg(); });
 
 document.addEventListener('dragstart', e => { const c = e.target.closest?.('.card'); if (!c) return; dragId = +c.dataset.id; e.dataTransfer.setData('text/plain', c.dataset.id); e.dataTransfer.effectAllowed = 'move'; c.classList.add('dragging'); });
@@ -373,7 +381,9 @@ document.addEventListener('drop', e => {
   const c = e.target.closest?.('.col'); if (!c || !dragId) return;
   e.preventDefault();
   const id = dragId, key = c.dataset.key; dragId = null;
-  if (String(find('tasks', id)[groupBy] ?? '') !== key) act(() => api('PATCH', 'tasks/' + id, { [groupBy]: key }));
+  if (String(find('tasks', id)[groupBy] ?? '') === key) return;
+  const dept = groupBy === 'owner_id' && find('people', Number(key))?.dept_id;
+  act(() => api('PATCH', 'tasks/' + id, { [groupBy]: key, ...(dept ? { dept_id: dept } : {}) }));
 });
 document.addEventListener('pointermove', e => {
   const t = e.target.closest?.('[data-tip]'), tip = $('#tip'); tip.hidden = !t; if (!t) return;

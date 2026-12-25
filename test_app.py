@@ -103,13 +103,33 @@ class Api(unittest.TestCase):
         up = self.call("GET", "upcoming?from=%s&to=%s" % (t, t + timedelta(days=4)))[1]
         self.assertEqual(len([x for x in up if x["template_id"] == i]), 2)
 
+    def test_rule_change_fills_gap(self):
+        t = date.today()
+        r = {"freq": "monthly", "day": (t + timedelta(days=20)).day, "lead_days": 25, "start_date": t.isoformat()}
+        i = self.call("POST", "templates", {"title": "改周期", "rule": r})[1]["id"]
+        self.call("PATCH", "templates/%d" % i, {"rule": {"freq": "daily", "lead_days": 3, "start_date": t.isoformat()}})
+        due_dates = [x["due_date"] for x in self.call("GET", "state")[1]["tasks"] if x["template_id"] == i]
+        for n in range(4):
+            self.assertEqual(due_dates.count((t + timedelta(days=n)).isoformat()), 1)
+        up = self.call("GET", "upcoming?from=%s&to=%s" % (t, t + timedelta(days=30)))[1]
+        self.assertFalse({x["due_date"] for x in up if x["template_id"] == i} & set(due_dates))  # 已生成的不再预览
+        self.call("DELETE", "templates/%d" % i)
+
+    def test_missing_refs_and_overflow(self):
+        for b in ({"owner_id": 9999}, {"dept_id": 9999}, {"category_id": 9999}, {"assigner_id": 9999}, {"helpers": [9999]},
+                  {"owner_id": 10 ** 30}, {"progress": float("inf")}):
+            self.assertEqual(self.call("POST", "tasks", dict(b, title="x"))[0], 400, b)
+        self.assertEqual(self.call("GET", "tasks/%d/logs" % 10 ** 30)[0], 400)
+        self.assertEqual(self.call("GET", "upcoming?from=0001-01-01&to=0001-01-02")[0], 400)
+
     def test_z_clear_demo_keeps_own(self):
         i = self.call("POST", "tasks", {"title": "自己的", "owner_id": 1})[1]["id"]
+        self.call("PATCH", "people/5", {"name": "真实姓名"})  # 改过名的示例人员也要保留
         self.call("POST", "clear-demo")
         s = self.call("GET", "state")[1]
         self.assertIn(i, [t["id"] for t in s["tasks"]])
         self.assertFalse([t for t in s["tasks"] if t["demo"]])
-        self.assertEqual([p["id"] for p in s["people"]], [1])
+        self.assertEqual([p["id"] for p in s["people"]], [1, 5])
         self.assertFalse(s["has_demo"])
 
 
